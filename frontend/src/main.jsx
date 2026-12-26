@@ -91,6 +91,13 @@ function App() {
 
   useEffect(() => {
     refresh();
+
+    // Register the PWA shell worker. API requests are deliberately never cached.
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // The app remains usable as a normal web app if registration is unavailable.
+      });
+    }
   }, []);
 
   async function addProduct(e) {
