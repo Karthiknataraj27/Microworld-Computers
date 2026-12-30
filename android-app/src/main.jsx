@@ -1,10 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getOfflineDatabase } from './offline/database.js';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import './style.css';
 
 const money = n => '₹' + Number(n || 0).toFixed(2);
 const uid = () => globalThis.crypto?.randomUUID?.() || ('mw-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+const pdfMoney = value => Number(value || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+function amountWords(value) {
+  const n = Math.round(Number(value || 0) * 100) / 100;
+  const ones = ['', 'One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+  const tens = ['', '', 'Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+  const under = x => {
+    const out=[]; if(x>=100){out.push(ones[Math.floor(x/100)],'Hundred');x%=100;}
+    if(x>=20){out.push(tens[Math.floor(x/10)]);if(x%10)out.push(ones[x%10]);}
+    else if(x)out.push(ones[x]); return out.join(' ');
+  };
+  const words = x => {
+    if(!x)return 'Zero';
+    const parts=[]; for(const [d,l] of [[10000000,'Crore'],[100000,'Lakh'],[1000,'Thousand']]){const q=Math.floor(x/d);x%=d;if(q)parts.push(words(q)+' '+l);}
+    if(x)parts.push(under(x)); return parts.join(' ');
+  };
+  const rupees=Math.floor(n), paise=Math.round((n-rupees)*100);
+  return 'Indian Rupees '+words(rupees)+(paise?' and '+words(paise)+' Paise':'')+' Only';
+}
+
 
 function App() {
   const [db, setDb] = useState(null);
@@ -184,6 +207,73 @@ function App() {
     }
   }
 
+
+  async function saveInvoicePdf(invoice) {
+    try {
+      const itemResult = await db.query('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY rowid', [invoice.id]);
+      const items = itemResult.values || [];
+      if (!items.length) throw new Error('No invoice items found for this invoice.');
+      let sellerInfo = {};
+      try { sellerInfo = JSON.parse(invoice.seller_snapshot || '{}'); } catch {}
+      const doc = new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const left = 13;
+      doc.setFont('helvetica','bold'); doc.setFontSize(13);
+      doc.text('TAX INVOICE', pageWidth/2, 12, {align:'center'});
+      doc.setFont('helvetica','normal'); doc.setFontSize(7);
+      doc.text('(ORIGINAL FOR RECIPIENT)', pageWidth/2, 16, {align:'center'});
+      doc.setDrawColor(120); doc.setLineWidth(.25);
+      doc.rect(left,20,88,47); doc.rect(101,20,96,47);
+      doc.setFont('helvetica','bold'); doc.setFontSize(9);
+      doc.text(String(sellerInfo.name || 'Microworld Computers').toUpperCase(),left+3,25);
+      doc.setFont('helvetica','normal'); doc.setFontSize(7);
+      const sellerLines=[sellerInfo.address||'', 'GSTIN/UIN : '+(sellerInfo.gstin||''), 'State Name : '+(sellerInfo.state||'')+'  Code : '+(sellerInfo.state_code||''), 'Contact : '+(sellerInfo.phone||''), 'E-Mail : '+(sellerInfo.email||'')].filter(Boolean);
+      let sy=30; sellerLines.forEach(line=>{doc.text(String(line),left+3,sy);sy+=4;});
+      doc.setFont('helvetica','bold'); doc.text('Consignee / Buyer (Bill to)',left+3,51);
+      doc.setFont('helvetica','normal'); doc.text(String(invoice.customer_name||''),left+3,56);
+      doc.text('Place of Supply: '+String(invoice.place_of_supply||''),left+3,61);
+      const dateText=new Date(invoice.created_at).toLocaleDateString('en-IN');
+      doc.setFont('helvetica','bold'); doc.text('Invoice No.',104,26); doc.text('Dated',151,26);
+      doc.setFont('helvetica','normal'); doc.text(String(invoice.invoice_number),104,32); doc.text(dateText,151,32);
+      doc.setFont('helvetica','bold'); doc.text('Customer phone',104,41); doc.setFont('helvetica','normal'); doc.text(String(invoice.customer_phone||''),104,47);
+      doc.setFont('helvetica','bold'); doc.text('Seller GSTIN',151,41); doc.setFont('helvetica','normal'); doc.text(String(sellerInfo.gstin||''),151,47);
+      const body=items.map((it,index)=>[String(index+1),String(it.product_name||''),String(it.sku||''),String(it.quantity||''),pdfMoney(it.unit_price),'NOS',pdfMoney(it.taxable_value)]);
+      body.push(['','OUTPUT CGST','','','', '',pdfMoney(invoice.cgst)]);
+      body.push(['','OUTPUT SGST','','','', '',pdfMoney(invoice.sgst)]);
+      if(Number(invoice.igst)>0) body.push(['','OUTPUT IGST','','','', '',pdfMoney(invoice.igst)]);
+      if(Number(invoice.discount)>0) body.push(['','Discount','','','','','-'+pdfMoney(invoice.discount)]);
+      body.push(['','TOTAL','','','','','Rs. '+pdfMoney(invoice.total)]);
+      autoTable(doc,{startY:72,head:[['Sl No.','Description of Goods','SKU','Qty','Rate','Per','Amount']],body,theme:'grid',styles:{font:'helvetica',fontSize:7,cellPadding:2,textColor:35,lineColor:130,lineWidth:.15},headStyles:{fillColor:[244,244,244],textColor:35,fontStyle:'bold'},columnStyles:{0:{cellWidth:10},1:{cellWidth:55},2:{cellWidth:20},3:{cellWidth:15},4:{cellWidth:22},5:{cellWidth:12},6:{cellWidth:30,halign:'right'}},margin:{left,right:13}});
+      let y=doc.lastAutoTable.finalY+6;
+      doc.setFont('helvetica','bold'); doc.setFontSize(7); doc.text('Amount Chargeable (in words):',left,y);
+      doc.setFont('helvetica','normal'); doc.text(amountWords(invoice.total),left+39,y);
+      y+=8;
+      const taxable=Math.max(0,Number(invoice.subtotal||0)-Number(invoice.discount||0));
+      const taxTotal=Number(invoice.cgst||0)+Number(invoice.sgst||0)+Number(invoice.igst||0);
+      const rate=taxable?taxTotal*100/taxable:0;
+      autoTable(doc,{startY:y,head:[['Taxable Value','CGST','SGST','IGST','Total Tax']],body:[[pdfMoney(taxable),pdfMoney(invoice.cgst)+' ('+(Number(invoice.cgst)?(rate/2).toFixed(2):'0')+'%)',pdfMoney(invoice.sgst)+' ('+(Number(invoice.sgst)?(rate/2).toFixed(2):'0')+'%)',pdfMoney(invoice.igst),pdfMoney(taxTotal)]],theme:'grid',styles:{font:'helvetica',fontSize:7,cellPadding:2},headStyles:{fillColor:[244,244,244],textColor:35},margin:{left,right:13}});
+      y=doc.lastAutoTable.finalY+7;
+      doc.setFont('helvetica','bold');doc.text('Tax Amount (in words):',left,y);
+      doc.setFont('helvetica','normal');doc.text(amountWords(taxTotal),left+34,y);
+      y+=12;
+      if(y>245){doc.addPage();y=18;}
+      doc.setDrawColor(120);doc.rect(left,y,88,35);doc.rect(101,y,96,35);
+      doc.setFont('helvetica','bold');doc.text('Declaration',left+3,y+5);
+      doc.setFont('helvetica','normal');doc.setFontSize(7);
+      doc.text(doc.splitTextToSize('We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.',82),left+3,y+11);
+      doc.setFont('helvetica','bold');doc.text('For '+String(sellerInfo.name||'Microworld Computers').toUpperCase(),194,y+6,{align:'right'});
+      doc.setFont('helvetica','normal');doc.text('Authorised Signatory',194,y+29,{align:'right'});
+      doc.setFontSize(7);doc.text('This is a Computer Generated Invoice',pageWidth/2,285,{align:'center'});
+      const base64=doc.output('datauristring').split(',')[1];
+      const fileName=String(invoice.invoice_number).replace(/[^a-zA-Z0-9_-]/g,'_')+'.pdf';
+      const saved=await Filesystem.writeFile({path:'Microworld Computers/'+fileName,data:base64,directory:Directory.Documents,recursive:true});
+      setError('PDF saved to Documents/Microworld Computers: '+fileName);
+      try { await Share.share({title:'Tax invoice '+invoice.invoice_number,text:'Microworld Computers tax invoice',url:saved.uri,dialogTitle:'Share or open invoice PDF'}); } catch {}
+    } catch(e) {
+      setError(e?.message || 'Could not generate or save invoice PDF.');
+    }
+  }
+
   async function saveProfiles() {
     try {
       await db.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',['seller_profiles',JSON.stringify(profiles)]);
@@ -208,9 +298,9 @@ function App() {
       <div className="totals"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div><div><span>Discount</span><b>− {money(totals.disc)}</b></div><div><span>{totals.interstate?'IGST':'CGST + SGST'}</span><b>{money(totals.tax)}</b></div><div className="grand"><span>Total</span><b>{money(totals.total)}</b></div></div>
       <button className="primary full" onClick={saveInvoice}>Save invoice offline</button></>}</section></>}
     {tab==='products' && <section className="panel"><h2>Product inventory</h2><form onSubmit={saveProduct} className="form-stack"><div className="two"><label>SKU<input required value={productForm.sku} onChange={e=>setProductForm({...productForm,sku:e.target.value})}/></label><label>Product name<input required value={productForm.name} onChange={e=>setProductForm({...productForm,name:e.target.value})}/></label></div><div className="three"><label>Price (₹)<input required type="number" min="0" step="0.01" value={productForm.selling_price} onChange={e=>setProductForm({...productForm,selling_price:e.target.value})}/></label><label>GST %<input required type="number" min="0" max="100" step="0.01" value={productForm.gst_rate} onChange={e=>setProductForm({...productForm,gst_rate:e.target.value})}/></label><label>Opening stock<input required type="number" min="0" step="0.001" value={productForm.stock_qty} onChange={e=>setProductForm({...productForm,stock_qty:e.target.value})}/></label></div><button className="primary">Save product</button></form><div className="list">{products.map(p=><div className="list-row" key={p.id}><div><strong>{p.name}</strong><small>{p.sku} · GST {p.gst_rate}%</small></div><div className="right"><b>{money(p.selling_price)}</b><small>Stock {p.stock_qty}</small></div></div>)}</div><hr/><h2>Modify stock</h2><p className="muted">Record stock received, damaged/removed stock, or set a corrected physical count. Each change is saved in local movement history and queued for future sync.</p><form onSubmit={adjustStock} className="form-stack"><label>Product<select required value={stockForm.product_id} onChange={e=>setStockForm({...stockForm,product_id:e.target.value})}><option value="">Select product</option>{products.map(p=><option key={p.id} value={p.id}>{p.name} · Current stock {p.stock_qty}</option>)}</select></label><div className="two"><label>Adjustment type<select value={stockForm.movement_type} onChange={e=>setStockForm({...stockForm,movement_type:e.target.value})}><option value="add">Add stock</option><option value="remove">Remove stock</option><option value="set">Set actual stock</option></select></label><label>{stockForm.movement_type==='set'?'Actual stock quantity':'Quantity'}<input required type="number" min="0.001" step="0.001" value={stockForm.quantity} onChange={e=>setStockForm({...stockForm,quantity:e.target.value})}/></label></div><label>Reason<input required value={stockForm.reason} onChange={e=>setStockForm({...stockForm,reason:e.target.value})} placeholder="Purchase, damaged, correction…"/></label><button className="primary">Save stock adjustment</button></form></section>}
-    {tab==='history' && <section className="panel"><h2>Saved invoices</h2>{invoices.length===0?<p className="muted">No invoices saved on this device.</p>:<div className="list">{invoices.map(i=><div className="list-row" key={i.id}><div><strong>{i.invoice_number}</strong><small>{i.customer_name} · {new Date(i.created_at).toLocaleString()}</small><small className="pending">● Pending sync</small></div><b>{money(i.total)}</b></div>)}</div>}</section>}
+    {tab==='history' && <section className="panel"><h2>Saved invoices</h2>{invoices.length===0?<p className="muted">No invoices saved on this device.</p>:<div className="list">{invoices.map(i=><div className="list-row" key={i.id}><div><strong>{i.invoice_number}</strong><small>{i.customer_name} · {new Date(i.created_at).toLocaleString()}</small><small className="pending">● Pending sync</small><button className="link" onClick={()=>saveInvoicePdf(i)}>Save / Share PDF</button></div><b>{money(i.total)}</b></div>)}</div>}</section>}
     {tab==='settings' && <section className="panel"><h2>GST registrations</h2><p className="muted">Enter your actual business details. These are stored locally on this phone.</p>{profiles.map((p,index)=><div className="profile" key={p.id}><h3>Registration {index+1}</h3>{['name','gstin','address','state','state_code'].map(field=><label key={field}>{({name:'Business name',gstin:'GSTIN',address:'Address',state:'State',state_code:'State code'})[field]}<input value={p[field]||''} onChange={e=>setProfiles(old=>old.map(x=>x.id===p.id?{...x,[field]:e.target.value}:x))}/></label>)}</div>)}<button className="primary full" onClick={saveProfiles}>Save GST registrations</button></section>}
-    <footer>Device-local data · Sync and PDF generation are the next build stages</footer>
+    <footer>Device-local data · Offline PDF saving enabled · Sync is a future build stage</footer>
   </main>;
 }
 
