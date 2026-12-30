@@ -28,6 +28,12 @@ const statements = [
     quantity TEXT NOT NULL, unit_price TEXT NOT NULL, gst_rate TEXT NOT NULL,
     taxable_value TEXT NOT NULL, tax_amount TEXT NOT NULL, line_total TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS stock_movements (
+    id TEXT PRIMARY KEY, product_id TEXT NOT NULL, product_name TEXT NOT NULL,
+    movement_type TEXT NOT NULL, quantity TEXT NOT NULL, previous_stock TEXT NOT NULL,
+    new_stock TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS sync_outbox (
     id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
     operation TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
