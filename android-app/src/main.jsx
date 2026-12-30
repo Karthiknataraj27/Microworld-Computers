@@ -84,11 +84,11 @@ function App() {
     try {
       await db.beginTransaction();
       await db.run('UPDATE products SET stock_qty=?,updated_at=? WHERE id=? AND active=1',
-        [String(next), now, product.id]);
+        [String(next), now, product.id], false);
       await db.run('INSERT INTO stock_movements(id,product_id,product_name,movement_type,quantity,previous_stock,new_stock,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-        [id,product.id,product.name,stockForm.movement_type,String(quantity),String(previous),String(next),stockForm.reason.trim(),now]);
+        [id,product.id,product.name,stockForm.movement_type,String(quantity),String(previous),String(next),stockForm.reason.trim(),now], false);
       await db.run('INSERT INTO sync_outbox(id,entity_type,entity_id,operation,payload,created_at) VALUES(?,?,?,?,?,?)',
-        [uid(),'stock_movement',id,'create',JSON.stringify({id,product_id:product.id,product_name:product.name,movement_type:stockForm.movement_type,quantity:String(quantity),previous_stock:String(previous),new_stock:String(next),reason:stockForm.reason.trim(),created_at:now}),now]);
+        [uid(),'stock_movement',id,'create',JSON.stringify({id,product_id:product.id,product_name:product.name,movement_type:stockForm.movement_type,quantity:String(quantity),previous_stock:String(previous),new_stock:String(next),reason:stockForm.reason.trim(),created_at:now}),now], false);
       await db.commitTransaction();
       setStockForm({product_id:'',movement_type:'add',quantity:'1',reason:''});
       await refresh(db);
@@ -135,22 +135,22 @@ function App() {
       }
 
       await db.run('INSERT INTO invoices(id,invoice_number,customer_name,customer_phone,place_of_supply,seller_profile_id,seller_snapshot,is_interstate,subtotal,discount,cgst,sgst,igst,total,created_at,sync_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        [id,invoiceNo,customer.trim()||'Walk-in Customer',phone.trim(),place.trim(),seller,snapshot,totals.interstate?1:0,totals.subtotal.toFixed(2),totals.disc.toFixed(2),totals.cgst.toFixed(2),totals.sgst.toFixed(2),totals.igst.toFixed(2),totals.total.toFixed(2),now,'pending']);
+        [id,invoiceNo,customer.trim()||'Walk-in Customer',phone.trim(),place.trim(),seller,snapshot,totals.interstate?1:0,totals.subtotal.toFixed(2),totals.disc.toFixed(2),totals.cgst.toFixed(2),totals.sgst.toFixed(2),totals.igst.toFixed(2),totals.total.toFixed(2),now,'pending'], false);
       for (const item of cart) {
         const taxable = item.qty * item.price;
         const tax = taxable * item.gst / 100;
         await db.run('INSERT INTO invoice_items(id,invoice_id,product_id,product_name,sku,quantity,unit_price,gst_rate,taxable_value,tax_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-          [uid(),id,item.product_id,item.name,item.sku,String(item.qty),item.price.toFixed(2),String(item.gst),taxable.toFixed(2),tax.toFixed(2),(taxable+tax).toFixed(2)]);
+          [uid(),id,item.product_id,item.name,item.sku,String(item.qty),item.price.toFixed(2),String(item.gst),taxable.toFixed(2),tax.toFixed(2),(taxable+tax).toFixed(2)], false);
         const stockUpdate = await db.run(
           'UPDATE products SET stock_qty=CAST(stock_qty AS REAL)-? WHERE id=? AND active=1 AND CAST(stock_qty AS REAL)>=?',
           [String(item.qty), item.product_id, String(item.qty)]
-        );
+        , false);
         if (stockUpdate.changes?.changes === 0) {
           throw new Error(`Stock changed or is insufficient for ${item.name}. Invoice was not saved.`);
         }
       }
       await db.run('INSERT INTO sync_outbox(id,entity_type,entity_id,operation,payload,created_at) VALUES(?,?,?,?,?,?)',
-        [uid(),'invoice',id,'create',JSON.stringify({id,invoice_number:invoiceNo,customer_name:customer,customer_phone:phone,place_of_supply:place,seller_profile_id:seller,seller_snapshot:selectedProfile,is_interstate:totals.interstate,subtotal:totals.subtotal.toFixed(2),discount:totals.disc.toFixed(2),cgst:totals.cgst.toFixed(2),sgst:totals.sgst.toFixed(2),igst:totals.igst.toFixed(2),total:totals.total.toFixed(2),items:cart}),now]);
+        [uid(),'invoice',id,'create',JSON.stringify({id,invoice_number:invoiceNo,customer_name:customer,customer_phone:phone,place_of_supply:place,seller_profile_id:seller,seller_snapshot:selectedProfile,is_interstate:totals.interstate,subtotal:totals.subtotal.toFixed(2),discount:totals.disc.toFixed(2),cgst:totals.cgst.toFixed(2),sgst:totals.sgst.toFixed(2),igst:totals.igst.toFixed(2),total:totals.total.toFixed(2),items:cart}),now], false);
       await db.commitTransaction();
       setCart([]); setDiscount('0'); setCustomer('Walk-in Customer'); setPhone('');
       await refresh(db); setTab('history'); setError('');
