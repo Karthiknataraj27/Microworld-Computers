@@ -1,19 +1,140 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getOfflineDatabase } from './offline/database.js';
 import './style.css';
 
+const money = n => '₹' + Number(n || 0).toFixed(2);
+const uid = () => globalThis.crypto?.randomUUID?.() || ('mw-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+
 function App() {
-  return (
-    <main className="shell">
-      <header><div className="brand-mark">MW</div><div><h1>Microworld Computers</h1><p>Offline billing · Android</p></div></header>
-      <section className="notice">
-        <h2>Android app foundation</h2>
-        <p>This Android project is separate from the existing Windows/web application.</p>
-        <p>Offline billing screens, GST calculations, local invoice PDFs and device-to-device sync are being implemented here. No server connection is required for the final offline billing workflow.</p>
-        <p className="status">Local database layer: being added next</p>
-      </section>
-    </main>
-  );
+  const [db, setDb] = useState(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState('billing');
+  const [products, setProducts] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const [cart, setCart] = useState([]);
+  const [customer, setCustomer] = useState('Walk-in Customer');
+  const [phone, setPhone] = useState('');
+  const [place, setPlace] = useState('Karnataka');
+  const [seller, setSeller] = useState('business_1');
+  const [discount, setDiscount] = useState('0');
+  const [productForm, setProductForm] = useState({sku:'',name:'',selling_price:'',gst_rate:'18',stock_qty:'0',unit:'pcs'});
+  const [profiles, setProfiles] = useState([
+    {id:'business_1',name:'',gstin:'',address:'',state:'Karnataka',state_code:'29'},
+    {id:'business_2',name:'',gstin:'',address:'',state:'Karnataka',state_code:'29'}
+  ]);
+
+  async function refresh(database) {
+    const p = await database.query('SELECT * FROM products WHERE active=1 ORDER BY name');
+    const i = await database.query('SELECT * FROM invoices ORDER BY created_at DESC');
+    setProducts(p.values || []);
+    setInvoices(i.values || []);
+  }
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const database = await getOfflineDatabase();
+        setDb(database);
+        await refresh(database);
+        setReady(true);
+      } catch (e) {
+        setError(e?.message || 'Unable to open the local database.');
+      }
+    })();
+  }, []);
+
+  const selectedProfile = profiles.find(p => p.id === seller) || profiles[0];
+  const totals = useMemo(() => {
+    const subtotal = cart.reduce((s, x) => s + x.qty * x.price, 0);
+    const disc = Math.min(Math.max(0, Number(discount) || 0), subtotal);
+    const taxable = subtotal - disc;
+    const tax = cart.reduce((s, x) => s + (x.qty * x.price) * x.gst / 100, 0);
+    const allocatedTax = subtotal ? tax * taxable / subtotal : 0;
+    const interstate = place.trim().toLowerCase() !== (selectedProfile.state || 'Karnataka').trim().toLowerCase();
+    return {subtotal,disc,tax:allocatedTax,cgst:interstate?0:allocatedTax/2,sgst:interstate?0:allocatedTax/2,igst:interstate?allocatedTax:0,total:taxable+allocatedTax,interstate};
+  }, [cart, discount, place, selectedProfile]);
+
+  async function saveProduct(e) {
+    e.preventDefault();
+    if (!productForm.sku.trim() || !productForm.name.trim()) return setError('Enter product SKU and name.');
+    try {
+      await db.run('INSERT INTO products(id,sku,name,unit,selling_price,gst_rate,stock_qty,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+        [uid(),productForm.sku.trim(),productForm.name.trim(),productForm.unit,productForm.selling_price,productForm.gst_rate,productForm.stock_qty,new Date().toISOString()]);
+      setProductForm({sku:'',name:'',selling_price:'',gst_rate:'18',stock_qty:'0',unit:'pcs'});
+      await refresh(db); setError('');
+    } catch (e) { setError(e?.message || 'Could not save product. SKU may already exist.'); }
+  }
+
+  function addToCart(product) {
+    setCart(old => {
+      const found = old.find(x => x.product_id === product.id);
+      if (found) return old.map(x => x.product_id === product.id ? {...x,qty:x.qty+1} : x);
+      return [...old,{product_id:product.id,name:product.name,sku:product.sku,qty:1,price:Number(product.selling_price),gst:Number(product.gst_rate)}];
+    });
+  }
+
+  async function saveInvoice() {
+    if (!cart.length) return setError('Add at least one product.');
+    if (!selectedProfile.name.trim() || !selectedProfile.gstin.trim() || !selectedProfile.address.trim()) {
+      setTab('settings'); return setError('Complete the selected seller GST profile before saving an invoice.');
+    }
+    if (cart.some(x => x.qty <= 0 || !Number.isFinite(x.price))) return setError('Check item quantities and prices.');
+    const id = uid();
+    const now = new Date().toISOString();
+    const invoiceNo = 'LOCAL-' + id.replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase();
+    const snapshot = JSON.stringify(selectedProfile);
+    try {
+      await db.execute('BEGIN');
+      await db.run('INSERT INTO invoices(id,invoice_number,customer_name,customer_phone,place_of_supply,seller_profile_id,seller_snapshot,is_interstate,subtotal,discount,cgst,sgst,igst,total,created_at,sync_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [id,invoiceNo,customer.trim()||'Walk-in Customer',phone.trim(),place.trim(),seller,snapshot,totals.interstate?1:0,totals.subtotal.toFixed(2),totals.disc.toFixed(2),totals.cgst.toFixed(2),totals.sgst.toFixed(2),totals.igst.toFixed(2),totals.total.toFixed(2),now,'pending']);
+      for (const item of cart) {
+        const taxable = item.qty * item.price;
+        const tax = taxable * item.gst / 100;
+        await db.run('INSERT INTO invoice_items(id,invoice_id,product_id,product_name,sku,quantity,unit_price,gst_rate,taxable_value,tax_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          [uid(),id,item.product_id,item.name,item.sku,String(item.qty),item.price.toFixed(2),String(item.gst),taxable.toFixed(2),tax.toFixed(2),(taxable+tax).toFixed(2)]);
+        await db.run('UPDATE products SET stock_qty=CAST(stock_qty AS REAL)-? WHERE id=?',[String(item.qty),item.product_id]);
+      }
+      await db.run('INSERT INTO sync_outbox(id,entity_type,entity_id,operation,payload,created_at) VALUES(?,?,?,?,?,?)',
+        [uid(),'invoice',id,'create',JSON.stringify({id,invoice_number:invoiceNo,customer_name:customer,customer_phone:phone,place_of_supply:place,seller_profile_id:seller,seller_snapshot:selectedProfile,is_interstate:totals.interstate,subtotal:totals.subtotal.toFixed(2),discount:totals.disc.toFixed(2),cgst:totals.cgst.toFixed(2),sgst:totals.sgst.toFixed(2),igst:totals.igst.toFixed(2),total:totals.total.toFixed(2),items:cart}),now]);
+      await db.execute('COMMIT');
+      setCart([]); setDiscount('0'); setCustomer('Walk-in Customer'); setPhone('');
+      await refresh(db); setTab('history'); setError('');
+    } catch (e) {
+      try { await db.execute('ROLLBACK'); } catch {}
+      setError(e?.message || 'Invoice could not be saved.');
+    }
+  }
+
+  async function saveProfiles() {
+    try {
+      await db.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',['seller_profiles',JSON.stringify(profiles)]);
+      setError('Seller profiles saved on this device.'); 
+    } catch(e) { setError(e?.message || 'Could not save seller profiles.'); }
+  }
+
+  if (!ready) return <main className="shell"><header><div className="brand-mark">MW</div><div><h1>Microworld Computers</h1><p>Offline billing · Android</p></div></header><section className="panel"><h2>{error ? 'Database unavailable' : 'Opening secure local storage…'}</h2><p>{error || 'Preparing this device for offline billing.'}</p></section></main>;
+
+  return <main className="shell">
+    <header><div className="brand-mark">MW</div><div><h1>Microworld Computers</h1><p>Offline billing · Android</p></div><span className="offline-pill">● Offline ready</span></header>
+    <nav className="tabs"><button className={tab==='billing'?'active':''} onClick={()=>setTab('billing')}>New bill</button><button className={tab==='products'?'active':''} onClick={()=>setTab('products')}>Products</button><button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Invoices</button><button className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}>GST setup</button></nav>
+    {error && <div className="alert" role="status">{error}<button onClick={()=>setError('')}>Dismiss</button></div>}
+    {tab==='billing' && <><section className="panel"><div className="section-head"><h2>Create invoice</h2><span className="muted">Saved on this phone</span></div>
+      <label>Seller registration<select value={seller} onChange={e=>setSeller(e.target.value)}>{profiles.map(p=><option key={p.id} value={p.id}>{p.name || (p.id==='business_1'?'GST Registration 1':'GST Registration 2')}</option>)}</select></label>
+      <div className="two"><label>Customer name<input value={customer} onChange={e=>setCustomer(e.target.value)}/></label><label>Phone<input value={phone} onChange={e=>setPhone(e.target.value)} inputMode="tel"/></label></div>
+      <label>Place of supply (state)<input value={place} onChange={e=>setPlace(e.target.value)}/></label></section>
+      <section className="panel"><div className="section-head"><h2>Add items</h2><button className="link" onClick={()=>setTab('products')}>Manage products</button></div>
+      {products.length===0?<p className="muted">No products saved yet. Add products in the Products tab.</p>:<div className="product-grid">{products.map(p=><button className="product-tile" key={p.id} onClick={()=>addToCart(p)}><strong>{p.name}</strong><span>{p.sku}</span><b>{money(p.selling_price)}</b><small>GST {p.gst_rate}% · Stock {p.stock_qty}</small></button>)}</div>}
+      {cart.length>0 && <><h3>Bill items</h3>{cart.map(item=><div className="cart-row" key={item.product_id}><div><strong>{item.name}</strong><small>{money(item.price)} · GST {item.gst}%</small></div><div className="qty"><button onClick={()=>setCart(c=>c.map(x=>x.product_id===item.product_id?{...x,qty:Math.max(0,x.qty-1)}:x).filter(x=>x.qty>0))}>−</button><b>{item.qty}</b><button onClick={()=>setCart(c=>c.map(x=>x.product_id===item.product_id?{...x,qty:x.qty+1}:x))}>+</button></div></div>)}
+      <label>Discount (₹)<input type="number" min="0" value={discount} onChange={e=>setDiscount(e.target.value)}/></label>
+      <div className="totals"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div><div><span>Discount</span><b>− {money(totals.disc)}</b></div><div><span>{totals.interstate?'IGST':'CGST + SGST'}</span><b>{money(totals.tax)}</b></div><div className="grand"><span>Total</span><b>{money(totals.total)}</b></div></div>
+      <button className="primary full" onClick={saveInvoice}>Save invoice offline</button></>}</section></>}
+    {tab==='products' && <section className="panel"><h2>Product inventory</h2><form onSubmit={saveProduct} className="form-stack"><div className="two"><label>SKU<input required value={productForm.sku} onChange={e=>setProductForm({...productForm,sku:e.target.value})}/></label><label>Product name<input required value={productForm.name} onChange={e=>setProductForm({...productForm,name:e.target.value})}/></label></div><div className="three"><label>Price (₹)<input required type="number" min="0" step="0.01" value={productForm.selling_price} onChange={e=>setProductForm({...productForm,selling_price:e.target.value})}/></label><label>GST %<input required type="number" min="0" max="100" step="0.01" value={productForm.gst_rate} onChange={e=>setProductForm({...productForm,gst_rate:e.target.value})}/></label><label>Opening stock<input required type="number" min="0" step="0.001" value={productForm.stock_qty} onChange={e=>setProductForm({...productForm,stock_qty:e.target.value})}/></label></div><button className="primary">Save product</button></form><div className="list">{products.map(p=><div className="list-row" key={p.id}><div><strong>{p.name}</strong><small>{p.sku} · GST {p.gst_rate}%</small></div><div className="right"><b>{money(p.selling_price)}</b><small>Stock {p.stock_qty}</small></div></div>)}</div></section>}
+    {tab==='history' && <section className="panel"><h2>Saved invoices</h2>{invoices.length===0?<p className="muted">No invoices saved on this device.</p>:<div className="list">{invoices.map(i=><div className="list-row" key={i.id}><div><strong>{i.invoice_number}</strong><small>{i.customer_name} · {new Date(i.created_at).toLocaleString()}</small><small className="pending">● Pending sync</small></div><b>{money(i.total)}</b></div>)}</div>}</section>}
+    {tab==='settings' && <section className="panel"><h2>GST registrations</h2><p className="muted">Enter your actual business details. These are stored locally on this phone.</p>{profiles.map((p,index)=><div className="profile" key={p.id}><h3>Registration {index+1}</h3>{['name','gstin','address','state','state_code'].map(field=><label key={field}>{({name:'Business name',gstin:'GSTIN',address:'Address',state:'State',state_code:'State code'})[field]}<input value={p[field]||''} onChange={e=>setProfiles(old=>old.map(x=>x.id===p.id?{...x,[field]:e.target.value}:x))}/></label>)}</div>)}<button className="primary full" onClick={saveProfiles}>Save GST registrations</button></section>}
+    <footer>Device-local data · Sync and PDF generation are the next build stages</footer>
+  </main>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);
