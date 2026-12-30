@@ -1,0 +1,9 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: Inter, system-ui, Arial, sans-serif; color: #17283b; background: #f3f6fa; }
+.shell { width: min(720px, 100%); margin: 0 auto; padding: 24px 18px; }
+header { display: flex; align-items: center; gap: 14px; padding: 18px 4px 26px; }
+.brand-mark { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 12px; background: #10243a; color: white; font-weight: 800; }
+h1 { margin: 0; font-size: 20px; } header p { margin: 4px 0 0; color: #66788b; font-size: 13px; }
+.notice { background: white; border: 1px solid #dce4ec; border-radius: 14px; padding: 22px; box-shadow: 0 8px 24px #10243a0a; }
+h2 { margin-top: 0; font-size: 18px; } .notice p { line-height: 1.6; color: #4d5f72; }
+.status { margin-top: 20px; padding: 10px 12px; background: #f1f5f9; border-radius: 8px; font-size: 13px; }
