@@ -38,6 +38,30 @@ function App() {
       try {
         const database = await getOfflineDatabase();
         setDb(database);
+        // Restore the two seller GST registrations saved on this device.
+        // Keep defaults only when no saved profile record exists.
+        const savedProfiles = await database.query(
+          "SELECT value FROM app_meta WHERE key='seller_profiles' LIMIT 1"
+        );
+        const rawProfiles = savedProfiles.values?.[0]?.value;
+        if (rawProfiles) {
+          try {
+            const parsed = JSON.parse(rawProfiles);
+            if (Array.isArray(parsed) && parsed.length === 2 &&
+                parsed.every(p => p && typeof p === 'object' && p.id &&
+                  ['business_1','business_2'].includes(p.id))) {
+              setProfiles(parsed.map(p => ({
+                id: p.id, name: String(p.name || ''), gstin: String(p.gstin || ''),
+                address: String(p.address || ''), state: String(p.state || 'Karnataka'),
+                state_code: String(p.state_code || '29')
+              })));
+            } else {
+              setError('Saved GST registration data is invalid. Please review GST setup.');
+            }
+          } catch {
+            setError('Saved GST registration data could not be read. Please review GST setup.');
+          }
+        }
         await refresh(database);
         setReady(true);
       } catch (e) {
