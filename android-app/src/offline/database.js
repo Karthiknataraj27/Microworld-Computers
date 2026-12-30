@@ -8,7 +8,7 @@ let connectionPromise;
 const statements = [
   `CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS products (
-    id TEXT PRIMARY KEY, server_id INTEGER, sku TEXT NOT NULL, name TEXT NOT NULL,
+    id TEXT PRIMARY KEY, server_id INTEGER, sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
     category TEXT, unit TEXT NOT NULL DEFAULT 'pcs', purchase_price TEXT NOT NULL DEFAULT '0',
     selling_price TEXT NOT NULL DEFAULT '0', gst_rate TEXT NOT NULL DEFAULT '0',
     stock_qty TEXT NOT NULL DEFAULT '0', low_stock_threshold TEXT NOT NULL DEFAULT '5',
@@ -39,7 +39,7 @@ const statements = [
 ];
 
 async function openDatabase() {
-  if (!Capacitor.isNativePlatform()) throw new Error('This database is intended for the Android app.');
+  if (!Capacitor.isNativePlatform()) throw new Error('Open the Android build to use local SQLite storage.');
   const consistency = await sqlite.checkConnectionsConsistency();
   const connected = (await sqlite.isConnection(DB_NAME, false)).result;
   const db = consistency.result && connected
