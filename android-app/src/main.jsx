@@ -20,6 +20,7 @@ function App() {
   const [seller, setSeller] = useState('business_1');
   const [discount, setDiscount] = useState('0');
   const [productForm, setProductForm] = useState({sku:'',name:'',selling_price:'',gst_rate:'18',stock_qty:'0',unit:'pcs'});
+  const [stockForm, setStockForm] = useState({product_id:'',movement_type:'add',quantity:'1',reason:''});
   const [profiles, setProfiles] = useState([
     {id:'business_1',name:'',gstin:'',address:'',state:'Karnataka',state_code:'29'},
     {id:'business_2',name:'',gstin:'',address:'',state:'Karnataka',state_code:'29'}
@@ -65,6 +66,37 @@ function App() {
       setProductForm({sku:'',name:'',selling_price:'',gst_rate:'18',stock_qty:'0',unit:'pcs'});
       await refresh(db); setError('');
     } catch (e) { setError(e?.message || 'Could not save product. SKU may already exist.'); }
+  }
+
+  async function adjustStock(e) {
+    e.preventDefault();
+    const product = products.find(p => p.id === stockForm.product_id);
+    const quantity = Number(stockForm.quantity);
+    if (!product) return setError('Select a product for the stock adjustment.');
+    if (!Number.isFinite(quantity) || quantity <= 0) return setError('Enter a stock quantity greater than zero.');
+    if (!stockForm.reason.trim()) return setError('Enter a reason for the stock adjustment.');
+    const previous = Number(product.stock_qty);
+    const next = stockForm.movement_type === 'set' ? quantity
+      : stockForm.movement_type === 'remove' ? previous - quantity : previous + quantity;
+    if (next < 0) return setError('Stock cannot be reduced below zero.');
+    const id = uid();
+    const now = new Date().toISOString();
+    try {
+      await db.beginTransaction();
+      await db.run('UPDATE products SET stock_qty=?,updated_at=? WHERE id=? AND active=1',
+        [String(next), now, product.id]);
+      await db.run('INSERT INTO stock_movements(id,product_id,product_name,movement_type,quantity,previous_stock,new_stock,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+        [id,product.id,product.name,stockForm.movement_type,String(quantity),String(previous),String(next),stockForm.reason.trim(),now]);
+      await db.run('INSERT INTO sync_outbox(id,entity_type,entity_id,operation,payload,created_at) VALUES(?,?,?,?,?,?)',
+        [uid(),'stock_movement',id,'create',JSON.stringify({id,product_id:product.id,product_name:product.name,movement_type:stockForm.movement_type,quantity:String(quantity),previous_stock:String(previous),new_stock:String(next),reason:stockForm.reason.trim(),created_at:now}),now]);
+      await db.commitTransaction();
+      setStockForm({product_id:'',movement_type:'add',quantity:'1',reason:''});
+      await refresh(db);
+      setError('Stock updated and adjustment recorded on this phone.');
+    } catch (err) {
+      try { await db.rollbackTransaction(); } catch {}
+      setError(err?.message || 'Stock adjustment failed.');
+    }
   }
 
   function addToCart(product) {
@@ -151,7 +183,7 @@ function App() {
       <label>Discount (₹)<input type="number" min="0" value={discount} onChange={e=>setDiscount(e.target.value)}/></label>
       <div className="totals"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div><div><span>Discount</span><b>− {money(totals.disc)}</b></div><div><span>{totals.interstate?'IGST':'CGST + SGST'}</span><b>{money(totals.tax)}</b></div><div className="grand"><span>Total</span><b>{money(totals.total)}</b></div></div>
       <button className="primary full" onClick={saveInvoice}>Save invoice offline</button></>}</section></>}
-    {tab==='products' && <section className="panel"><h2>Product inventory</h2><form onSubmit={saveProduct} className="form-stack"><div className="two"><label>SKU<input required value={productForm.sku} onChange={e=>setProductForm({...productForm,sku:e.target.value})}/></label><label>Product name<input required value={productForm.name} onChange={e=>setProductForm({...productForm,name:e.target.value})}/></label></div><div className="three"><label>Price (₹)<input required type="number" min="0" step="0.01" value={productForm.selling_price} onChange={e=>setProductForm({...productForm,selling_price:e.target.value})}/></label><label>GST %<input required type="number" min="0" max="100" step="0.01" value={productForm.gst_rate} onChange={e=>setProductForm({...productForm,gst_rate:e.target.value})}/></label><label>Opening stock<input required type="number" min="0" step="0.001" value={productForm.stock_qty} onChange={e=>setProductForm({...productForm,stock_qty:e.target.value})}/></label></div><button className="primary">Save product</button></form><div className="list">{products.map(p=><div className="list-row" key={p.id}><div><strong>{p.name}</strong><small>{p.sku} · GST {p.gst_rate}%</small></div><div className="right"><b>{money(p.selling_price)}</b><small>Stock {p.stock_qty}</small></div></div>)}</div></section>}
+    {tab==='products' && <section className="panel"><h2>Product inventory</h2><form onSubmit={saveProduct} className="form-stack"><div className="two"><label>SKU<input required value={productForm.sku} onChange={e=>setProductForm({...productForm,sku:e.target.value})}/></label><label>Product name<input required value={productForm.name} onChange={e=>setProductForm({...productForm,name:e.target.value})}/></label></div><div className="three"><label>Price (₹)<input required type="number" min="0" step="0.01" value={productForm.selling_price} onChange={e=>setProductForm({...productForm,selling_price:e.target.value})}/></label><label>GST %<input required type="number" min="0" max="100" step="0.01" value={productForm.gst_rate} onChange={e=>setProductForm({...productForm,gst_rate:e.target.value})}/></label><label>Opening stock<input required type="number" min="0" step="0.001" value={productForm.stock_qty} onChange={e=>setProductForm({...productForm,stock_qty:e.target.value})}/></label></div><button className="primary">Save product</button></form><div className="list">{products.map(p=><div className="list-row" key={p.id}><div><strong>{p.name}</strong><small>{p.sku} · GST {p.gst_rate}%</small></div><div className="right"><b>{money(p.selling_price)}</b><small>Stock {p.stock_qty}</small></div></div>)}</div><hr/><h2>Modify stock</h2><p className="muted">Record stock received, damaged/removed stock, or set a corrected physical count. Each change is saved in local movement history and queued for future sync.</p><form onSubmit={adjustStock} className="form-stack"><label>Product<select required value={stockForm.product_id} onChange={e=>setStockForm({...stockForm,product_id:e.target.value})}><option value="">Select product</option>{products.map(p=><option key={p.id} value={p.id}>{p.name} · Current stock {p.stock_qty}</option>)}</select></label><div className="two"><label>Adjustment type<select value={stockForm.movement_type} onChange={e=>setStockForm({...stockForm,movement_type:e.target.value})}><option value="add">Add stock</option><option value="remove">Remove stock</option><option value="set">Set actual stock</option></select></label><label>{stockForm.movement_type==='set'?'Actual stock quantity':'Quantity'}<input required type="number" min="0.001" step="0.001" value={stockForm.quantity} onChange={e=>setStockForm({...stockForm,quantity:e.target.value})}/></label></div><label>Reason<input required value={stockForm.reason} onChange={e=>setStockForm({...stockForm,reason:e.target.value})} placeholder="Purchase, damaged, correction…"/></label><button className="primary">Save stock adjustment</button></form></section>}
     {tab==='history' && <section className="panel"><h2>Saved invoices</h2>{invoices.length===0?<p className="muted">No invoices saved on this device.</p>:<div className="list">{invoices.map(i=><div className="list-row" key={i.id}><div><strong>{i.invoice_number}</strong><small>{i.customer_name} · {new Date(i.created_at).toLocaleString()}</small><small className="pending">● Pending sync</small></div><b>{money(i.total)}</b></div>)}</div>}</section>}
     {tab==='settings' && <section className="panel"><h2>GST registrations</h2><p className="muted">Enter your actual business details. These are stored locally on this phone.</p>{profiles.map((p,index)=><div className="profile" key={p.id}><h3>Registration {index+1}</h3>{['name','gstin','address','state','state_code'].map(field=><label key={field}>{({name:'Business name',gstin:'GSTIN',address:'Address',state:'State',state_code:'State code'})[field]}<input value={p[field]||''} onChange={e=>setProfiles(old=>old.map(x=>x.id===p.id?{...x,[field]:e.target.value}:x))}/></label>)}</div>)}<button className="primary full" onClick={saveProfiles}>Save GST registrations</button></section>}
     <footer>Device-local data · Sync and PDF generation are the next build stages</footer>
