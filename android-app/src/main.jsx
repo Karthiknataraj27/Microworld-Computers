@@ -86,7 +86,22 @@ function App() {
     const invoiceNo = 'LOCAL-' + id.replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase();
     const snapshot = JSON.stringify(selectedProfile);
     try {
-      await db.execute('BEGIN');
+      // Use the SQLite plugin transaction API; raw BEGIN/COMMIT SQL is not
+      // tracked by the plugin's transaction state and can fail on Android.
+      await db.beginTransaction();
+
+      // Validate inventory inside the same transaction before writing anything.
+      for (const item of cart) {
+        const stockResult = await db.query(
+          'SELECT stock_qty FROM products WHERE id=? AND active=1',
+          [item.product_id]
+        );
+        const available = Number(stockResult.values?.[0]?.stock_qty);
+        if (!Number.isFinite(available) || available < item.qty) {
+          throw new Error(`Insufficient stock for ${item.name}. Available: ${Number.isFinite(available) ? available : 0}, requested: ${item.qty}.`);
+        }
+      }
+
       await db.run('INSERT INTO invoices(id,invoice_number,customer_name,customer_phone,place_of_supply,seller_profile_id,seller_snapshot,is_interstate,subtotal,discount,cgst,sgst,igst,total,created_at,sync_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [id,invoiceNo,customer.trim()||'Walk-in Customer',phone.trim(),place.trim(),seller,snapshot,totals.interstate?1:0,totals.subtotal.toFixed(2),totals.disc.toFixed(2),totals.cgst.toFixed(2),totals.sgst.toFixed(2),totals.igst.toFixed(2),totals.total.toFixed(2),now,'pending']);
       for (const item of cart) {
@@ -94,15 +109,21 @@ function App() {
         const tax = taxable * item.gst / 100;
         await db.run('INSERT INTO invoice_items(id,invoice_id,product_id,product_name,sku,quantity,unit_price,gst_rate,taxable_value,tax_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
           [uid(),id,item.product_id,item.name,item.sku,String(item.qty),item.price.toFixed(2),String(item.gst),taxable.toFixed(2),tax.toFixed(2),(taxable+tax).toFixed(2)]);
-        await db.run('UPDATE products SET stock_qty=CAST(stock_qty AS REAL)-? WHERE id=?',[String(item.qty),item.product_id]);
+        const stockUpdate = await db.run(
+          'UPDATE products SET stock_qty=CAST(stock_qty AS REAL)-? WHERE id=? AND active=1 AND CAST(stock_qty AS REAL)>=?',
+          [String(item.qty), item.product_id, String(item.qty)]
+        );
+        if (stockUpdate.changes?.changes === 0) {
+          throw new Error(`Stock changed or is insufficient for ${item.name}. Invoice was not saved.`);
+        }
       }
       await db.run('INSERT INTO sync_outbox(id,entity_type,entity_id,operation,payload,created_at) VALUES(?,?,?,?,?,?)',
         [uid(),'invoice',id,'create',JSON.stringify({id,invoice_number:invoiceNo,customer_name:customer,customer_phone:phone,place_of_supply:place,seller_profile_id:seller,seller_snapshot:selectedProfile,is_interstate:totals.interstate,subtotal:totals.subtotal.toFixed(2),discount:totals.disc.toFixed(2),cgst:totals.cgst.toFixed(2),sgst:totals.sgst.toFixed(2),igst:totals.igst.toFixed(2),total:totals.total.toFixed(2),items:cart}),now]);
-      await db.execute('COMMIT');
+      await db.commitTransaction();
       setCart([]); setDiscount('0'); setCustomer('Walk-in Customer'); setPhone('');
       await refresh(db); setTab('history'); setError('');
     } catch (e) {
-      try { await db.execute('ROLLBACK'); } catch {}
+      try { await db.rollbackTransaction(); } catch {}
       setError(e?.message || 'Invoice could not be saved.');
     }
   }
