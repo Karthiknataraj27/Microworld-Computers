@@ -31,6 +31,10 @@ jobs:
           java-version: '21'
       - name: Install dependencies
         run: npm install
+      - name: Ensure PDF and native file plugins are installed
+        run: npm install @capacitor/filesystem@^7.1.4 @capacitor/share@^7.0.2 jspdf@^3.0.1 jspdf-autotable@^5.0.2
+      - name: Verify PDF dependencies
+        run: npm ls @capacitor/filesystem @capacitor/share jspdf jspdf-autotable
       - name: Build web assets
         run: npm run build
       - name: Generate Android project
